@@ -16,7 +16,8 @@ ROUNDS = 5
 OPEN = """
 questions: Yes/No questions left open, whose answer changes what gets built. Only real ambiguities,
 never one the graph already settles (under `either`, both answers are fine). Ask each of the finished code, as the graph's own questions
-are: "Is a long name cut between words?", not "Should it be?". Keep them short."""
+are: "Is a long name cut between words?", not "Should it be?". Keep them short, and ask
+all of them now, edge cases included."""
 
 DRAFT = """Turn this issue into Yes/No questions, as a graph in YAML. Do not implement it.
 Map it one to one: every requirement in the issue is a question, and every question comes from the
@@ -203,29 +204,39 @@ def judge(graph, base):
 
 def run(path):
     file = path.with_suffix(".yaml")
+    status = subprocess.check_output(["git", "status", "--porcelain"], text=True).splitlines()
+    changed = [line for line in status if Path(line[3:]).name not in (path.name, file.name)]
+    if changed:
+        print("Not committed:", *changed, sep="\n")
+        print("Claude will treat this as part of its change, and may rewrite or DELETE it.")
+        if input("Go on? [y] or anything else to stop: ").strip().lower() not in ("y", "yes"):
+            sys.exit("Stopped. Commit or stash your work, and run it again.")
     if not file.exists():  # the file exists once a person has approved it
         file.write_text(draft(path.read_text()))
-    graph, verdict = load(file.read_text()), None
+    graph, verdict, good = load(file.read_text()), None, False
     base = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     for number in range(1, ROUNDS + 1):
-        print(f"\nRound {number}: implementing")
-        try:
-            built = claude(
-                BUILD + OPEN,
-                record(questions=TEXTS),
-                edit=True,
-                graph=dump(graph),
-                verdict=json.dumps(verdict),
-            )
-        finally:
-            file.write_text(dump(graph))  # undo any edit the agent made to it, even if it failed
-        clarify(graph, built["questions"])
-        file.write_text(dump(graph))
-        print(f"Round {number}: judging")
+        if not good:  # otherwise only the person's new answers are left to check
+            print(f"\nRound {number}: implementing")
+            try:
+                built = claude(
+                    BUILD + OPEN,
+                    record(questions=TEXTS),
+                    edit=True,
+                    graph=dump(graph),
+                    verdict=json.dumps(verdict),
+                )
+            finally:
+                file.write_text(dump(graph))  # undo any edit the agent made, even if it failed
+            clarify(graph, built["questions"])
+            file.write_text(dump(graph))
+        print(f"\nRound {number}: judging")
         verdict = judge(graph, base)
+        good = verdict["accepted"] and not verdict["extra"]
+        judged = len(graph["questions"])
         clarify(graph, verdict["questions"])
         file.write_text(dump(graph))
-        if verdict["accepted"] and not verdict["extra"] and not verdict["questions"]:
+        if good and len(graph["questions"]) == judged:
             for question in graph.get("either", []):
                 print(f"  EITHER {question}")
             return print(f"\nAccepted: the code does what {file} says, and nothing more.")

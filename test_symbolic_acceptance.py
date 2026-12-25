@@ -98,7 +98,8 @@ class Loop(unittest.TestCase):
         wrong = verdict(greets=True, shouts=False, clarified_1=True, clarified_2=True)
         good = verdict(greets=True, shouts=False, clarified_1=True, clarified_2=False)
         built = {"questions": ["Greet by name?"]}
-        graph, out = self.play([built, first, BUILT, wrong, BUILT, good], ["y", "n", "e"])
+        # The first verdict was good, so the new answer is judged before anything is rebuilt.
+        graph, out = self.play([built, first, wrong, BUILT, good], ["y", "n", "e"])
         graph = symbolic_acceptance.load(graph)
         accept = ["greets", {"not": "shouts"}, "clarified_1", {"not": "clarified_2"}]
         self.assertEqual(graph["accept"], {"all": accept})
@@ -142,6 +143,20 @@ class Loop(unittest.TestCase):
         for old, new in changes:
             with self.subTest(new=new), self.assertRaises(ValueError):
                 symbolic_acceptance.load(GRAPH.replace(old, new))
+
+    def test_a_question_that_changes_nothing_ends_the_run(self):
+        Path("issue.yaml").write_text(GRAPH)
+        good = verdict(greets=True, shouts=False, questions=["Bold?"])
+        _, out = self.play([BUILT, good], ["e"])
+        self.assertIn("Accepted", out)
+
+    def test_uncommitted_work_needs_a_go_ahead(self):
+        Path("issue.yaml").write_text(GRAPH)
+        Path("my-issue.md").write_text("precious")
+        with self.assertRaisesRegex(SystemExit, "Commit or stash"):
+            self.play([], [""])
+        _, out = self.play([BUILT, verdict(greets=True, shouts=False)], ["y"])
+        self.assertIn("my-issue.md", out)
 
     def test_a_failed_build_leaves_the_approved_graph(self):
         Path("issue.yaml").write_text(GRAPH)

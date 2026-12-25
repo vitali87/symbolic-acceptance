@@ -62,7 +62,7 @@ You need Python 3.11+, git and a signed-in [Claude Code](https://code.claude.com
 ```sh
 uv tool install git+https://github.com/vitali87/symbolic-acceptance
 
-cd your-repository          # with your own changes committed
+cd your-repository          # commit your own work first: Claude may undo what is not committed
 symbolic-acceptance issue.md
 ```
 
