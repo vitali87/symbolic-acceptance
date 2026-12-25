@@ -7,11 +7,11 @@ name = "symbolic-acceptance"
 version = "0.2.0"
 description = "Turn an issue into Yes/No questions you approve, then have Claude build exactly that."
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Vitali Avagyan" }]
-dependencies = ["symbolic-reasoning>=0.8,<0.9"]
+dependencies = ["pyyaml>=6"]
 
 [project.scripts]
 symbolic-acceptance = "symbolic_acceptance:main"
