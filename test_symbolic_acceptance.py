@@ -98,11 +98,23 @@ class Loop(unittest.TestCase):
         wrong = verdict(greets=True, shouts=False, clarified_1=True, clarified_2=True)
         good = verdict(greets=True, shouts=False, clarified_1=True, clarified_2=False)
         built = {"questions": ["Greet by name?"]}
-        graph, _ = self.play([built, first, BUILT, wrong, BUILT, good], ["y", "n", "e"])
+        graph, out = self.play([built, first, BUILT, wrong, BUILT, good], ["y", "n", "e"])
         graph = symbolic_acceptance.load(graph)
         accept = ["greets", {"not": "shouts"}, "clarified_1", {"not": "clarified_2"}]
         self.assertEqual(graph["accept"], {"all": accept})
         self.assertEqual(graph["either"], ["Bold?"])
+        self.assertIn("EITHER Bold?", out)
+
+    def test_shows_the_graph_before_asking_what_is_open(self):
+        shown = []
+        printed = mock.patch("builtins.print", side_effect=shown.append)
+        asked = mock.patch("builtins.input", side_effect=lambda ask: shown.append(ask) or "y")
+        replies = [{"graph": GRAPH}, CLEAN | {"questions": ["Blue?"]}]
+        with printed, asked, mock.patch("symbolic_acceptance.claude", side_effect=replies):
+            symbolic_acceptance.draft("greet the user")
+        self.assertIn("Does it greet?", shown[0])
+        self.assertIn("Left open: Blue?", shown[1])
+        self.assertIn("clarified_1", shown[2])
 
     def test_accept_decides(self):
         accept = {"all": [{"any": ["a", "b"]}, {"not": "c"}]}

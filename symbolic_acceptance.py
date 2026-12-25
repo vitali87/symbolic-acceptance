@@ -16,12 +16,13 @@ ROUNDS = 5
 OPEN = """
 questions: Yes/No questions left open, whose answer changes what gets built. Only real ambiguities,
 never one the graph already settles (under `either`, both answers are fine). Ask each of the finished code, as the graph's own questions
-are: "Is a long name cut between words?", not "Should it be?"."""
+are: "Is a long name cut between words?", not "Should it be?". Keep them short."""
 
 DRAFT = """Turn this issue into Yes/No questions, as a graph in YAML. Do not implement it.
 Map it one to one: every requirement in the issue is a question, and every question comes from the
-issue. Each question asks one thing that can be checked on the finished code. If there is a previous
-graph, change only what the feedback asks for. Read the repository if it helps. The format:
+issue. Each question asks one thing that can be checked on the finished code: the general rule, not
+only the issue's example of it, and worded so that Yes is the answer the issue wants. If there is a
+previous graph, change only what the feedback asks for. Read the repository if it helps. The format:
 
 issue: What the issue asks for, in one sentence
 questions:
@@ -31,13 +32,13 @@ questions:
   backs_off:
     ask: Does the delay between failed logins grow?
     quote: ...
-  changes_sso:
-    ask: Does single sign-on behave differently?
+  keeps_sso:
+    ask: Does single sign-on behave as it did before?
     quote: ...
 accept:
   all:
     - any: [locks, backs_off]
-    - not: changes_sso
+    - keeps_sso
 
 `accept` says which answers mean the issue is implemented, using every question in `all`, `any` and
 `not`. Quote any text that YAML would misread."""
@@ -168,12 +169,14 @@ def draft(issue):
             issue=issue,
             graph=text,
         )
-        clarify(graph, review["questions"])
-        text = dump(graph)
         print(f"\n{text}")
         for kind in ("missing", "invented"):
             for item in review[kind]:
                 print(f"{kind.upper()}: {item}")
+        if review["questions"]:
+            clarify(graph, review["questions"])
+            text = dump(graph)
+            print(f"\n{text}")
         feedback = input("\nIs this the issue, one to one? [y] or what to change: ")
         if feedback.strip().lower() in ("y", "yes"):
             return text
@@ -223,6 +226,8 @@ def run(path):
         clarify(graph, verdict["questions"])
         file.write_text(dump(graph))
         if verdict["accepted"] and not verdict["extra"] and not verdict["questions"]:
+            for question in graph.get("either", []):
+                print(f"  EITHER {question}")
             return print(f"\nAccepted: the code does what {file} says, and nothing more.")
     sys.exit(f"\nNot accepted after {ROUNDS} rounds. Run it again to continue, or edit {file}.")
 
