@@ -1,13 +1,13 @@
 """Turn an issue into Yes/No questions a person approves, then have Claude build exactly that."""
 
 import json
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
 from itertools import count
 from pathlib import Path
+from types import MappingProxyType
 
 import yaml
 
@@ -15,51 +15,64 @@ ROUNDS = 5
 
 OPEN = """
 questions: Yes/No questions left open, whose answer changes what gets built. Only real ambiguities,
-never one the graph already settles (under `either`, both answers are fine). Ask each of the finished code, as the graph's own questions
-are: "Is a long name cut between words?", not "Should it be?". Keep them short, and ask
-all of them now, edge cases included."""
+never one the graph already settles (under `either`, both answers are fine). Which path to take is
+not an ambiguity. `ask` is about the finished code, as the graph's own questions are: "Is a long
+name cut between words?", not "Should it be?". Keep it short. `before` is the question it has to be
+settled before, or `accept` if it matters on every path. Ask all of them now, edge cases included."""
 
-DRAFT = """Turn this issue into Yes/No questions, as a graph in YAML. Do not implement it.
+DRAFT = """Turn this issue into Yes/No questions, as a decision graph in YAML. Do not implement it.
 Map it one to one: every requirement in the issue is a question, and every question comes from the
 issue. Each question asks one thing that can be checked on the finished code: the general rule, not
-only the issue's example of it, and worded so that Yes is the answer the issue wants. If there is a
-previous graph, change only what the feedback asks for. Read the repository if it helps. The format:
+only the issue's example of it. If there is a previous graph, change only what the feedback asks
+for. Read the repository if it helps. The format:
 
 issue: What the issue asks for, in one sentence
 questions:
   locks:
     ask: Is an account locked after 5 failed logins?
     quote: The exact words of the issue this comes from
+    yes: can_unlock
+    no: backs_off
+  can_unlock:
+    ask: Can the owner unlock the account?
+    quote: ...
+    yes: changes_sso
+    no: reject
   backs_off:
     ask: Does the delay between failed logins grow?
     quote: ...
-  keeps_sso:
-    ask: Does single sign-on behave as it did before?
+    yes: changes_sso
+    no: reject
+  changes_sso:
+    ask: Does single sign-on behave differently?
     quote: ...
-accept:
-  all:
-    - any: [locks, backs_off]
-    - keeps_sso
+    yes: reject
+    no: accept
 
-`accept` says which answers mean the issue is implemented, using every question in `all`, `any` and
-`not`. Quote any text that YAML would misread."""
+It starts at the first question. `yes` and `no` each lead to another question, to `accept` or to
+`reject`, and never back. No is an answer, not a failure: when the issue can be met in several ways,
+each way is its own path to `accept`. Do not add ways the issue does not allow. Quote any text that
+YAML would misread."""
 
 REVIEW = """Is this graph a faithful, one-to-one representation of the issue? Do not implement it.
-missing: what the issue asks for and no question covers.
-invented: questions, or logic between them, that the issue does not support."""
+missing: what the issue asks for and a path to `accept` does not check, and ways to meet the issue
+that the graph rejects.
+invented: questions, or branches between them, that the issue does not support."""
 
-BUILD = """Implement this approved graph in the repository, so that `accept` holds. Implement
-exactly what the questions ask and nothing more. Test it, do not commit, and do not edit the graph
-file. If there is a verdict on the previous round, fix what it found.
+BUILD = """Implement this approved graph in the repository: following the answers that are true of
+the code, from the first question, must end in `accept`. Any path to `accept` will do. Choose the one
+that fits the repository best, and implement exactly what its questions ask, not the other paths and
+nothing more. Test it, do not commit, and do not edit the graph file. If there is a verdict on the
+previous round, fix what it found.
 Never guess what the graph leaves open: build the rest, and return it as questions."""
 
 JUDGE = """Someone else implemented this graph. You are in a throwaway copy of the repository, and
 the implementation is everything that changed since the base commit, untracked files included. The
 graph and issue files are not part of it. Do not fix anything: judge it.
 answers: answer every question from the code, running it where you can. `why` gives the evidence, as
-file:line or a command and its output. When unsure, give the answer that keeps `accept` from holding.
-extra: behaviour the change adds or alters that no question asks for. Tests and what a question
-needs in order to work are not extra.
+file:line or a command and its output. When unsure, give the answer that leads to `reject`.
+extra: behaviour the change adds or alters that no question asks for on the path your answers take
+through the graph. Tests and what a question needs in order to work are not extra.
 Return what the graph leaves open and the implementation had to guess as questions."""
 
 
@@ -74,7 +87,18 @@ def record(**properties):
 
 TEXT = {"type": "string"}
 TEXTS = {"type": "array", "items": TEXT}
-ANSWER = record(yes={"type": "boolean"}, why=TEXT)
+ANSWER = record(answer={"type": "string", "enum": ["yes", "no"]}, why=TEXT)
+
+
+class Dumper(yaml.SafeDumper):
+    """Writes `yes` and `no` as they are. They are read back as text too, by BaseLoader."""
+
+    yaml_implicit_resolvers = MappingProxyType({})
+
+
+def open_questions(graph):
+    before = {"type": "string", "enum": [*graph["questions"], "accept"]}
+    return {"type": "array", "items": record(ask=TEXT, before=before)}
 
 
 def claude(prompt, schema, *, edit=False, **inputs):
@@ -100,55 +124,73 @@ def claude(prompt, schema, *, edit=False, **inputs):
     return reply["structured_output"]
 
 
-def holds(node, answers):
-    """Whether an `accept` expression holds, given the answer to each question."""
-    match node:
-        case str() if node in answers:
-            return answers[node]
-        case {"all": [_, *_] as nodes} if len(node) == 1:
-            return False not in [holds(each, answers) for each in nodes]  # checks every node
-        case {"any": [_, *_] as nodes} if len(node) == 1:
-            return True in [holds(each, answers) for each in nodes]
-        case {"not": inner} if len(node) == 1:
-            return not holds(inner, answers)
-    raise ValueError(f"not a question, `all`, `any` or `not`: {node}")
+def paths(questions, name, steps=()):
+    """Every path through the graph from here: the answers along it, and where it ends."""
+    if name in ("accept", "reject"):
+        yield steps, name
+    elif name not in questions:
+        raise ValueError(f"there is no question `{name}`")
+    elif name in dict(steps):
+        raise ValueError(f"`{name}` leads back to itself")
+    else:
+        for answer in ("yes", "no"):
+            yield from paths(questions, questions[name][answer], (*steps, (name, answer)))
 
 
 def load(text):
     """Read a graph, or raise ValueError saying what is wrong with it."""
     try:
-        graph = yaml.safe_load(text)
-        for name, question in graph["questions"].items():
-            if not (isinstance(question["ask"], str) and isinstance(question["quote"], str)):
-                raise TypeError(f"`{name}` needs an `ask` and a `quote`, both text")
-        holds(graph["accept"], dict.fromkeys(graph["questions"], True))
-    except (yaml.YAMLError, KeyError, TypeError, AttributeError) as error:
+        graph = yaml.load(text, Loader=yaml.BaseLoader)
+        questions = graph["questions"]
+        for name, question in questions.items():
+            if not all(isinstance(question[key], str) for key in ("ask", "quote", "yes", "no")):
+                raise TypeError(f"`ask`, `quote`, `yes` and `no` of `{name}` must be text")
+            if question["yes"] == question["no"]:
+                raise ValueError(f"the answer to `{name}` makes no difference")
+        reached = {
+            name for steps, _ in paths(questions, next(iter(questions))) for name, _ in steps
+        }
+    except (yaml.YAMLError, KeyError, TypeError, AttributeError, StopIteration) as error:
         raise ValueError(f"{type(error).__name__}: {error}") from error
-    unused = set(graph["questions"]) - set(re.findall(r"\w+", json.dumps(graph["accept"])))
-    if unused:
-        raise ValueError(f"`accept` does not use {unused}")
+    if unused := set(questions) - reached:
+        raise ValueError(f"no path reaches {unused}")
     return graph
 
 
 def dump(graph):
-    return yaml.safe_dump(graph, sort_keys=False, allow_unicode=True, width=100)
+    return yaml.dump(graph, Dumper=Dumper, sort_keys=False, allow_unicode=True, width=100)
 
 
-def clarify(graph, questions):
+def show(graph):
+    print(f"\n{dump(graph)}\nPaths to accept:")
+    questions = graph["questions"]
+    for steps, end in paths(questions, next(iter(questions))):
+        if end == "accept":
+            print("  " + ", ".join(f"{name} {answer.upper()}" for name, answer in steps))
+
+
+def clarify(graph, asked):
     """Put each open question to the person, and add their answer to the graph."""
-    for question in questions:
+    for ask, before in [(each["ask"], each["before"]) for each in asked]:
         reply = ""
         while reply not in ("y", "n", "e"):
-            reply = input(f"\nLeft open: {question}\n[y]es, [n]o, [e]ither: ")
+            reply = input(f"\nLeft open: {ask}\n[y]es, [n]o, [e]ither: ")
         if reply == "e":
-            graph.setdefault("either", []).append(question)
+            graph.setdefault("either", []).append(ask)
             continue
-        name = next(name for n in count(1) if (name := f"clarified_{n}") not in graph["questions"])
-        answer = "yes" if reply == "y" else "no"
-        graph["questions"][name] = {"ask": question, "quote": f"The person answered {answer}."}
-        if list(graph["accept"]) != ["all"]:
-            graph["accept"] = {"all": [graph["accept"]]}
-        graph["accept"]["all"].append(name if reply == "y" else {"not": name})
+        questions = graph["questions"]
+        name = next(name for n in count(1) if (name := f"clarified_{n}") not in questions)
+        wanted, other = ("yes", "no") if reply == "y" else ("no", "yes")
+        for question in questions.values():
+            question.update({key: name for key in ("yes", "no") if question[key] == before})
+        new = {
+            "ask": ask,
+            "quote": f"The person answered {wanted}.",
+            wanted: before,
+            other: "reject",
+        }
+        first = before == next(iter(questions))
+        graph["questions"] = {name: new, **questions} if first else {**questions, name: new}
 
 
 def draft(issue):
@@ -166,37 +208,44 @@ def draft(issue):
             continue
         review = claude(
             REVIEW + OPEN,
-            record(missing=TEXTS, invented=TEXTS, questions=TEXTS),
+            record(missing=TEXTS, invented=TEXTS, questions=open_questions(graph)),
             issue=issue,
             graph=text,
         )
-        print(f"\n{text}")
+        show(graph)
         for kind in ("missing", "invented"):
             for item in review[kind]:
                 print(f"{kind.upper()}: {item}")
         if review["questions"]:
             clarify(graph, review["questions"])
             text = dump(graph)
-            print(f"\n{text}")
+            show(graph)
         feedback = input("\nIs this the issue, one to one? [y] or what to change: ")
         if feedback.strip().lower() in ("y", "yes"):
             return text
 
 
 def judge(graph, base):
-    """Answer every question about the code, and let the graph decide."""
+    """Answer every question about the code, and follow the answers through the graph."""
     questions = graph["questions"]
     verdict = claude(
         JUDGE + OPEN,
-        record(answers=record(**dict.fromkeys(questions, ANSWER)), extra=TEXTS, questions=TEXTS),
+        record(
+            answers=record(**dict.fromkeys(questions, ANSWER)),
+            extra=TEXTS,
+            questions=open_questions(graph),
+        ),
         graph=dump(graph),
         base=base,
     )
-    answers = verdict["answers"]
-    verdict["accepted"] = holds(graph["accept"], {name: answers[name]["yes"] for name in questions})
-    for name, question in questions.items():
-        print(f"  {'YES' if answers[name]['yes'] else 'NO '} {question['ask']}")
-        print(f"      {answers[name]['why']}")
+    name, verdict["path"] = next(iter(questions)), []
+    while name in questions:
+        answer, why = verdict["answers"][name]["answer"], verdict["answers"][name]["why"]
+        print(f"  {answer.upper():3} {questions[name]['ask']}\n      {why}")
+        verdict["path"].append(name)
+        name = questions[name][answer]
+    verdict["end"] = name
+    print(f"  {name.upper()}")
     for item in verdict["extra"]:
         print(f"  EXTRA {item}")
     return verdict
@@ -221,7 +270,7 @@ def run(path):
             try:
                 built = claude(
                     BUILD + OPEN,
-                    record(questions=TEXTS),
+                    record(questions=open_questions(graph)),
                     edit=True,
                     graph=dump(graph),
                     verdict=json.dumps(verdict),
@@ -232,7 +281,7 @@ def run(path):
             file.write_text(dump(graph))
         print(f"\nRound {number}: judging")
         verdict = judge(graph, base)
-        good = verdict["accepted"] and not verdict["extra"]
+        good = verdict["end"] == "accept" and not verdict["extra"]
         judged = len(graph["questions"])
         clarify(graph, verdict["questions"])
         file.write_text(dump(graph))
