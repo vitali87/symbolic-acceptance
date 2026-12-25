@@ -6,11 +6,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from itertools import count
 from pathlib import Path
 
 import symbolic_reasoning as sr
 
 ROUNDS = 5
+# The arrow into `accepted`, or a string or comment, whose arrows are only text.
+ARROW = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|#.*|(!?=>)\s*accepted\b')
 
 OPEN = """
 questions: Yes/No questions left open, whose answer changes what gets built. Only real ambiguities,
@@ -105,13 +108,14 @@ def clarify(graph, questions):
         reply = ""
         while reply not in ("y", "n", "e"):
             reply = input(f"\nLeft open: {question}\n[y]es, [n]o, [e]ither: ")
-        quoted = json.dumps(question, ensure_ascii=False)
+        quoted = json.dumps(" ".join(question.split()), ensure_ascii=False)
         if reply == "e":
             graph += f"\n# Either is fine: {quoted}\n"
             continue
-        name = f"clarified_{graph.count('predicate clarified_') + 1}"
+        name = next(name for n in count(1) if (name := f"clarified_{n}") not in graph)
         arrow, answer = ("=>", "yes") if reply == "y" else ("!=>", "no")
-        graph = re.sub(r"(!?=>)\s*accepted\b", rf"\1 {name} {arrow} accepted", graph)
+        step = f" {name} {arrow} accepted"
+        graph = ARROW.sub(lambda match, step=step: match[1] + step if match[1] else match[0], graph)
         graph += f'\npredicate {name}: {quoted}\n  context: "The person answered {answer}."\n'
     return graph
 
@@ -179,15 +183,18 @@ def run(path):
     base = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     for number in range(1, ROUNDS + 1):
         print(f"\nRound {number}: implementing")
-        built = claude(
-            BUILD + OPEN,
-            record(questions=TEXTS),
-            edit=True,
-            graph=graph,
-            verdict=json.dumps(verdict),
-        )
+        try:
+            built = claude(
+                BUILD + OPEN,
+                record(questions=TEXTS),
+                edit=True,
+                graph=graph,
+                verdict=json.dumps(verdict),
+            )
+        finally:
+            file.write_text(graph)  # undo any edit the agent made to it, even if it failed
         graph = clarify(graph, built["questions"])
-        file.write_text(graph)  # also undoes any edit the agent made to it
+        file.write_text(graph)
         print(f"Round {number}: judging")
         verdict = judge(graph, base)
         graph = clarify(graph, verdict["questions"])

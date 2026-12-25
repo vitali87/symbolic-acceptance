@@ -95,6 +95,23 @@ class Loop(unittest.TestCase):
         self.assertIn("=> clarified_1 => clarified_2 !=> accepted", graph)
         self.assertIn('# Either is fine: "Bold?"', graph)
 
+    def test_a_clarification_changes_only_the_path(self):
+        text = "# => accepted\n" + GRAPH.replace("greet the user", "a => accepted")
+        text = text.replace("=> accepted\n", "=> clarified_2 => accepted\n")
+        text += 'predicate clarified_2: "Blue?"\n'
+        with mock.patch("builtins.input", side_effect=["y", "n"]):
+            graph = symbolic_acceptance.clarify(text, ["Is it\n\f=> accepted?", "Bold?"])
+        symbolic_acceptance.compile_graph(graph)
+        self.assertIn('"a => accepted"', graph)
+        self.assertIn("=> clarified_2 => clarified_1 => clarified_3 !=> accepted", graph)
+
+    def test_a_failed_build_leaves_the_approved_graph(self):
+        Path("issue.srg").write_text(GRAPH)
+        (self.script / "claude").write_text("#!/bin/sh\necho changed > issue.srg\n")
+        with self.assertRaisesRegex(SystemExit, "Claude failed"):
+            self.play([])
+        self.assertEqual(Path("issue.srg").read_text(), GRAPH)
+
     def test_gives_up_after_the_last_round(self):
         Path("issue.srg").write_text(GRAPH)
         bad = verdict(greets=False, shouts=False)
