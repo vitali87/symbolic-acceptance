@@ -51,24 +51,26 @@ questions:
 
 It starts at the first question. `yes` and `no` each lead to another question, to `accept` or to
 `reject`, and never back. No is an answer, not a failure: when the issue can be met in several ways,
-each way is its own path to `accept`. Do not add ways the issue does not allow. Quote any text that
-YAML would misread."""
+each way is its own path to `accept`. Do not add ways the issue does not allow, such as one way half
+done and then another. Quote any text that YAML would misread."""
 
 REVIEW = """Is this graph a faithful, one-to-one representation of the issue? Do not implement it.
 missing: what the issue asks for and a path to `accept` does not check, and ways to meet the issue
 that the graph rejects.
-invented: questions, or branches between them, that the issue does not support."""
+invented: questions, branches or paths to `accept` that the issue does not support."""
 
 BUILD = """Implement this approved graph in the repository: following the answers that are true of
 the code, from the first question, must end in `accept`. Any path to `accept` will do. Choose the one
 that fits the repository best, and implement exactly what its questions ask, not the other paths and
-nothing more. Test it, do not commit, and do not edit the graph file. If there is a verdict on the
-previous round, fix what it found.
+nothing more. Go by the graph alone: do not read the issue it came from, nor edit the graph file.
+Test your work and do not commit. If there is a verdict on the previous round, stay on the path it
+took and fix only what it found.
 Never guess what the graph leaves open: build the rest, and return it as questions."""
 
 JUDGE = """Someone else implemented this graph. You are in a throwaway copy of the repository, and
 the implementation is everything that changed since the base commit, untracked files included. The
-graph and issue files are not part of it. Do not fix anything: judge it.
+graph and issue files are not part of it. Go by the graph alone, without reading the issue. Do not
+fix anything: judge it.
 answers: answer every question from the code, running it where you can. `why` gives the evidence, as
 file:line or a command and its output. When unsure, give the answer that leads to `reject`.
 extra: behaviour the change adds or alters that no question asks for on the path your answers take

@@ -67,8 +67,8 @@ Paths to accept:
   locks NO, backs_off YES, changes_sso NO
 ```
 
-It is the only source of truth: neither the implementer nor the judge is given the issue. Edit it
-whenever you like, and run again.
+It is the only source of truth: the implementer and the judge are told to go by it alone, not by the
+issue. Edit it whenever you like, and run again.
 
 ## Use it
 
