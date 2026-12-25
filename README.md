@@ -24,7 +24,7 @@ flowchart LR
    code ends up. Ending in `reject` (under-inference) and any behaviour no question on that path asks
    for (over-inference) both go back for another round, up to five.
 4. **Clarify.** When something is ambiguous, Claude asks you a Yes/No question instead of guessing.
-   Your answer joins the graph.
+   Your answer joins the graph, on the branch it belongs to.
 
 ## The graph
 

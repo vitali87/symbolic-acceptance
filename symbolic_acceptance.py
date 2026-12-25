@@ -14,11 +14,11 @@ import yaml
 ROUNDS = 5
 
 OPEN = """
-questions: Yes/No questions left open, whose answer changes what gets built. Only real ambiguities,
-never one the graph already settles (under `either`, both answers are fine). Which path to take is
-not an ambiguity. `ask` is about the finished code, as the graph's own questions are: "Is a long
-name cut between words?", not "Should it be?". Keep it short. `before` is the question it has to be
-settled before, or `accept` if it matters on every path. Ask all of them now, edge cases included."""
+questions: Yes/No questions left open, whose answer changes what gets built. Only those the author
+of the issue would want to decide, never one the graph already settles (under `either`, both answers
+are fine), nor which path to take. `ask` is about the finished code, as the graph's own questions
+are: "Is a long name cut between words?", not "Should it be?". Keep it short. `after` is the answer
+that raises it, or `every path` if it matters whichever way is taken. Ask all of them now."""
 
 DRAFT = """Turn this issue into Yes/No questions, as a decision graph in YAML. Do not implement it.
 Map it one to one: every requirement in the issue is a question, and every question comes from the
@@ -97,8 +97,15 @@ class Dumper(yaml.SafeDumper):
 
 
 def open_questions(graph):
-    before = {"type": "string", "enum": [*graph["questions"], "accept"]}
-    return {"type": "array", "items": record(ask=TEXT, before=before)}
+    """The schema of open questions, each placed after an answer that can still lead to accept."""
+    answers = [
+        f"{name} {answer}"
+        for name, question in graph["questions"].items()
+        for answer in ("yes", "no")
+        if question[answer] != "reject"
+    ]
+    after = {"type": "string", "enum": [*answers, "every path"]}
+    return {"type": "array", "items": record(ask=TEXT, after=after)}
 
 
 def claude(prompt, schema, *, edit=False, **inputs):
@@ -171,26 +178,23 @@ def show(graph):
 
 def clarify(graph, asked):
     """Put each open question to the person, and add their answer to the graph."""
-    for ask, before in [(each["ask"], each["before"]) for each in asked]:
+    questions = graph["questions"]
+    for ask, after in [(each["ask"], each["after"]) for each in asked]:
+        name, _, answer = after.partition(" ")
+        when = f"If {name} is {answer.upper()}: " if name in questions else ""
         reply = ""
         while reply not in ("y", "n", "e"):
-            reply = input(f"\nLeft open: {ask}\n[y]es, [n]o, [e]ither: ")
+            reply = input(f"\nLeft open. {when}{ask}\n[y]es, [n]o, [e]ither: ")
         if reply == "e":
-            graph.setdefault("either", []).append(ask)
+            graph.setdefault("either", []).append(when + ask)
             continue
-        questions = graph["questions"]
-        name = next(name for n in count(1) if (name := f"clarified_{n}") not in questions)
+        target = questions[name][answer] if name in questions else "accept"
+        new = next(new for n in count(1) if (new := f"clarified_{n}") not in questions)
+        for each in [questions[name]] if name in questions else questions.values():
+            each.update({key: new for key in ("yes", "no") if each[key] == target})
         wanted, other = ("yes", "no") if reply == "y" else ("no", "yes")
-        for question in questions.values():
-            question.update({key: name for key in ("yes", "no") if question[key] == before})
-        new = {
-            "ask": ask,
-            "quote": f"The person answered {wanted}.",
-            wanted: before,
-            other: "reject",
-        }
-        first = before == next(iter(questions))
-        graph["questions"] = {name: new, **questions} if first else {**questions, name: new}
+        quote = f"The person answered {wanted}."
+        questions[new] = {"ask": ask, "quote": quote, wanted: target, other: "reject"}
 
 
 def draft(issue):

@@ -43,8 +43,8 @@ CLEAN = {"missing": [], "invented": [], "questions": []}
 BUILT = {"questions": []}
 
 
-def ask(text, before="accept"):
-    return {"ask": text, "before": before}
+def ask(text, after="every path"):
+    return {"ask": text, "after": after}
 
 
 def verdict(answers, extra=(), questions=()):
@@ -114,7 +114,7 @@ class Loop(unittest.TestCase):
         first = verdict("greets, clarified_1", questions=[ask("Blue?"), ask("Bold?")])
         wrong = verdict("greets, clarified_1, clarified_2")
         good = verdict("greets, clarified_1")
-        built = {"questions": [ask("Greet by name?", before="shouts")]}
+        built = {"questions": [ask("Greet by name?", after="greets yes")]}
         # The first verdict was good, so the new answer is judged before anything is rebuilt.
         graph, out = self.play([built, first, wrong, BUILT, good], ["y", "n", "e"])
         questions = symbolic_acceptance.load(graph)["questions"]
@@ -131,18 +131,24 @@ class Loop(unittest.TestCase):
         replies = [{"graph": GRAPH}, CLEAN | {"questions": [ask("Blue?")]}]
         with printed, asked, mock.patch("symbolic_acceptance.claude", side_effect=replies):
             symbolic_acceptance.draft("say hello")
-        asked = shown.index("\nLeft open: Blue?\n[y]es, [n]o, [e]ither: ")
+        asked = shown.index("\nLeft open. Blue?\n[y]es, [n]o, [e]ither: ")
         self.assertIn("Does it say hello?", shown[0])
         self.assertEqual(shown[1:asked], ["  greets YES, shouts NO", "  greets NO, waves YES"])
         self.assertIn("  greets YES, shouts NO, clarified_1 YES", shown[asked:])
 
-    def test_a_clarification_can_come_first(self):
+    def test_a_clarification_stays_on_its_branch(self):
         graph = symbolic_acceptance.load(GRAPH)
-        with mock.patch("builtins.input", side_effect=["n"]):
-            symbolic_acceptance.clarify(graph, [ask("Blue?", before="greets")])
+        places = symbolic_acceptance.open_questions(graph)["items"]["properties"]["after"]["enum"]
+        self.assertEqual(
+            places, ["greets yes", "greets no", "shouts no", "waves yes", "every path"]
+        )
+        with mock.patch("builtins.input", side_effect=["n"]) as asked:
+            symbolic_acceptance.clarify(graph, [ask("With both hands?", after="waves yes")])
+        self.assertIn("If waves is YES: With both hands?", asked.call_args[0][0])
         graph = symbolic_acceptance.load(symbolic_acceptance.dump(graph))
-        self.assertEqual(next(iter(graph["questions"])), "clarified_1")
-        self.assertEqual(graph["questions"]["clarified_1"]["no"], "greets")
+        self.assertEqual(graph["questions"]["waves"]["yes"], "clarified_1")
+        self.assertEqual(graph["questions"]["clarified_1"]["no"], "accept")
+        self.assertEqual(graph["questions"]["shouts"]["no"], "accept")
 
     def test_reads_back_what_it_writes(self):
         self.assertEqual(symbolic_acceptance.dump(symbolic_acceptance.load(GRAPH)), GRAPH)
